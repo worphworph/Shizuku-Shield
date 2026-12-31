@@ -1,0 +1,533 @@
+diff --git a/manager/src/main/java/moe/shizuku/manager/settings/SettingsFragment.kt b/manager/src/main/java/moe/shizuku/manager/settings/SettingsFragment.kt
+index 2aaedfc..10688b7 100644
+--- a/manager/src/main/java/moe/shizuku/manager/settings/SettingsFragment.kt
++++ b/manager/src/main/java/moe/shizuku/manager/settings/SettingsFragment.kt
+@@ -28,6 +28,7 @@ import rikka.material.app.LocaleDelegate
+ import rikka.recyclerview.addEdgeSpacing
+ import rikka.recyclerview.fixEdgeEffect
+ import rikka.shizuku.manager.ShizukuLocales
++import rikka.shizuku.Shizuku
+ import rikka.widget.borderview.BorderRecyclerView
+ import java.util.*
+ import moe.shizuku.manager.ShizukuSettings.LANGUAGE as KEY_LANGUAGE
+@@ -43,6 +44,29 @@ class SettingsFragment : PreferenceFragmentCompat() {
+     private lateinit var translationPreference: Preference
+     private lateinit var translationContributorsPreference: Preference
+     private lateinit var useSystemColorPreference: TwoStatePreference
++    private lateinit var dontWakeClosedAppsPreference: TwoStatePreference
++    private val wakeBinderReceived = Shizuku.OnBinderReceivedListener { refreshWakeSwitch() }
++    private val wakeBinderDead = Shizuku.OnBinderDeadListener { refreshWakeSwitch() }
++
++    private fun refreshWakeSwitch() {
++        if (!::dontWakeClosedAppsPreference.isInitialized) return
++        val enabled = WakeSettings.get()
++        dontWakeClosedAppsPreference.isEnabled = enabled != null
++        dontWakeClosedAppsPreference.isChecked = enabled == true
++    }
++
++    override fun onResume() {
++        super.onResume()
++        Shizuku.addBinderReceivedListenerSticky(wakeBinderReceived)
++        Shizuku.addBinderDeadListener(wakeBinderDead)
++        refreshWakeSwitch()
++    }
++
++    override fun onPause() {
++        Shizuku.removeBinderReceivedListener(wakeBinderReceived)
++        Shizuku.removeBinderDeadListener(wakeBinderDead)
++        super.onPause()
++    }
+ 
+     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
+         val context = requireContext()
+@@ -60,6 +84,13 @@ class SettingsFragment : PreferenceFragmentCompat() {
+         translationPreference = findPreference("translation")!!
+         translationContributorsPreference = findPreference("translation_contributors")!!
+         useSystemColorPreference = findPreference(KEY_USE_SYSTEM_COLOR)!!
++        dontWakeClosedAppsPreference = findPreference("dont_wake_closed_apps")!!
++        dontWakeClosedAppsPreference.isPersistent = false
++        dontWakeClosedAppsPreference.onPreferenceChangeListener =
++            Preference.OnPreferenceChangeListener { _, value ->
++                value is Boolean && WakeSettings.set(value)
++            }
++        refreshWakeSwitch()
+ 
+         val componentName = ComponentName(context.packageName, BootCompleteReceiver::class.java.name)
+ 
+diff --git a/manager/src/main/java/moe/shizuku/manager/settings/WakeSettings.kt b/manager/src/main/java/moe/shizuku/manager/settings/WakeSettings.kt
+new file mode 100644
+index 0000000..6e70ab1
+--- /dev/null
++++ b/manager/src/main/java/moe/shizuku/manager/settings/WakeSettings.kt
+@@ -0,0 +1,30 @@
++package moe.shizuku.manager.settings
++
++import android.os.Parcel
++import rikka.shizuku.Shizuku
++import rikka.shizuku.server.ServerConstants
++
++/** No local shadow preference; the authenticated server owns this setting. */
++internal object WakeSettings {
++    private fun transact(code: Int, value: Boolean? = null): Boolean? {
++        val data = Parcel.obtain()
++        val reply = Parcel.obtain()
++        try {
++            val binder = Shizuku.getBinder() ?: return null
++            data.writeInterfaceToken("moe.shizuku.server.IShizukuService")
++            if (value != null) data.writeInt(if (value) 1 else 0)
++            if (!binder.transact(code, data, reply, 0)) return null
++            reply.readException()
++            return reply.readInt() != 0
++        } catch (_: Exception) {
++            return null
++        } finally {
++            reply.recycle()
++            data.recycle()
++        }
++    }
++
++    fun get(): Boolean? = transact(ServerConstants.BINDER_TRANSACTION_getDontWakeClosedApps)
++    fun set(value: Boolean): Boolean =
++        transact(ServerConstants.BINDER_TRANSACTION_setDontWakeClosedApps, value) == true
++}
+diff --git a/manager/src/main/res/values-pl/strings.xml b/manager/src/main/res/values-pl/strings.xml
+index 376f5c6..3cdc42d 100644
+--- a/manager/src/main/res/values-pl/strings.xml
++++ b/manager/src/main/res/values-pl/strings.xml
+@@ -136,4 +136,6 @@
+     <string name="adb_pairing_tutorial_content_miui_2">W przeciwnym razie wprowadzenie kodu parowania z powiadomienia może nie być możliwe.</string>
+     <string name="dialog_adb_discovery_message_toggle_wireless_debugging">Proszę spróbować wyłączyć i włączyć ponownie \"Debugowanie bezprzewodowe\" jeśli nadal szuka.</string>
+     <string name="settings_use_system_color">Użyj systemowego motywu kolorystycznego</string>
++    <string name="settings_dont_wake_closed_apps">Nie wybudzaj zamkniętych aplikacji</string>
++    <string name="settings_dont_wake_closed_apps_summary">Ogranicza uruchamianie zamkniętych klientów podczas przekazywania połączenia Shizuku. Nie gwarantuje uniknięcia wybudzenia, gdy proces zakończy się w trakcie przekazywania.</string>
+ </resources>
+\ No newline at end of file
+diff --git a/manager/src/main/res/values/strings.xml b/manager/src/main/res/values/strings.xml
+index 5e469e7..0bf5159 100644
+--- a/manager/src/main/res/values/strings.xml
++++ b/manager/src/main/res/values/strings.xml
+@@ -166,4 +166,6 @@ With %1$s, in any terminal app, you can connect to and interact with the shell r
+     <string name="dialog_requesting_legacy_message"><![CDATA[<b>%1$s</b> has modern Shizuku support, but it\'s requesting legacy Shizuku. This could because Shizuku is not running, please check in Shizuku app.<p>Legacy Shizuku has been deprecated since March 2019.]]></string>
+     <string name="dialog_requesting_legacy_button_open_shizuku">Open Shizuku</string>
+ 
++    <string name="settings_dont_wake_closed_apps">Don’t wake closed apps</string>
++    <string name="settings_dont_wake_closed_apps_summary">Avoid starting closed client apps when delivering the Shizuku binder. Best effort; a process may exit during delivery.</string>
+ </resources>
+diff --git a/manager/src/main/res/xml/settings.xml b/manager/src/main/res/xml/settings.xml
+index 0138bd4..d88e0e9 100644
+--- a/manager/src/main/res/xml/settings.xml
++++ b/manager/src/main/res/xml/settings.xml
+@@ -10,6 +10,12 @@
+             android:summary="@string/settings_start_on_boot_summary"
+             android:title="@string/settings_start_on_boot" />
+ 
++        <rikka.material.preference.MaterialSwitchPreference
++            android:key="dont_wake_closed_apps"
++            android:persistent="false"
++            android:summary="@string/settings_dont_wake_closed_apps_summary"
++            android:title="@string/settings_dont_wake_closed_apps" />
++
+     </PreferenceCategory>
+ 
+     <PreferenceCategory android:title="@string/settings_language">
+diff --git a/server/src/main/java/rikka/shizuku/server/ClientProcessSnapshot.java b/server/src/main/java/rikka/shizuku/server/ClientProcessSnapshot.java
+new file mode 100644
+index 0000000..70f4974
+--- /dev/null
++++ b/server/src/main/java/rikka/shizuku/server/ClientProcessSnapshot.java
+@@ -0,0 +1,62 @@
++package rikka.shizuku.server;
++
++import android.app.ActivityManager;
++import android.app.ActivityManagerNative;
++import android.app.IActivityManager;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.PackageInfo;
++import android.content.pm.PackageManager;
++import android.content.pm.ProviderInfo;
++import android.os.Build;
++import android.os.IBinder;
++import android.os.ServiceManager;
++
++import java.util.List;
++
++import rikka.hidden.compat.PackageManagerApis;
++
++/** Observation only; never acquires a provider or launches a process. */
++final class ClientProcessSnapshot {
++    private ClientProcessSnapshot() {}
++
++    static boolean isProviderProcessRunning(String packageName, int userId) {
++        try {
++            PackageInfo pi = PackageManagerApis.getPackageInfoNoThrow(
++                    packageName, PackageManager.GET_PROVIDERS, userId);
++            if (pi == null || pi.applicationInfo == null || pi.providers == null
++                    || !pi.applicationInfo.enabled
++                    || (pi.applicationInfo.flags & ApplicationInfo.FLAG_STOPPED) != 0) return false;
++            ProviderInfo target = null;
++            String authority = packageName + ".shizuku";
++            for (ProviderInfo provider : pi.providers) {
++                if (provider == null || !provider.enabled || provider.authority == null
++                        || !packageName.equals(provider.packageName)) continue;
++                for (String item : provider.authority.split(";")) {
++                    if (authority.equals(item)) target = provider;
++                }
++            }
++            if (target == null || target.processName == null) return false;
++
++            // The pinned 4.4.0 hidden stub lacks getRunningAppProcesses; Android's
++            // actual IActivityManager has it. Use exactly that read-only operation.
++            IBinder binder = ServiceManager.getService("activity");
++            if (binder == null) return false;
++            IActivityManager am = Build.VERSION.SDK_INT >= 26
++                    ? IActivityManager.Stub.asInterface(binder)
++                    : ActivityManagerNative.asInterface(binder);
++            Object result = IActivityManager.class.getMethod("getRunningAppProcesses").invoke(am);
++            if (!(result instanceof List<?>)) return false;
++            for (Object item : (List<?>) result) {
++                if (!(item instanceof ActivityManager.RunningAppProcessInfo)) continue;
++                ActivityManager.RunningAppProcessInfo process =
++                        (ActivityManager.RunningAppProcessInfo) item;
++                if (process.pid > 0 && ClientWakePolicy.matchesProviderProcess(
++                        pi.applicationInfo.uid, target.processName, packageName,
++                        process.uid, process.processName, process.pkgList)) return true;
++            }
++        } catch (Throwable ignored) {
++            // Unknown, unavailable or denied observation: fail closed in restricted mode.
++        }
++        return false;
++    }
++}
+diff --git a/server/src/main/java/rikka/shizuku/server/ClientWakePolicy.java b/server/src/main/java/rikka/shizuku/server/ClientWakePolicy.java
+new file mode 100644
+index 0000000..f084e5f
+--- /dev/null
++++ b/server/src/main/java/rikka/shizuku/server/ClientWakePolicy.java
+@@ -0,0 +1,24 @@
++package rikka.shizuku.server;
++
++import java.util.function.BooleanSupplier;
++
++/** Pure policy. No process queries are made in the original (unrestricted) mode. */
++final class ClientWakePolicy {
++    private ClientWakePolicy() {}
++
++    static boolean shouldSend(boolean restrictWake, BooleanSupplier providerRunning) {
++        return !restrictWake || providerRunning.getAsBoolean();
++    }
++
++    static boolean shouldRetry(boolean retry, boolean restrictWake) {
++        return retry && !restrictWake;
++    }
++
++    static boolean matchesProviderProcess(int expectedUid, String expectedProcess,
++            String packageName, int uid, String process, String[] packages) {
++        if (uid != expectedUid || expectedProcess == null || !expectedProcess.equals(process)
++                || packages == null) return false;
++        for (String item : packages) if (packageName.equals(item)) return true;
++        return false;
++    }
++}
+diff --git a/server/src/main/java/rikka/shizuku/server/ServerConstants.java b/server/src/main/java/rikka/shizuku/server/ServerConstants.java
+index 11bffb5..ed2dcd1 100644
+--- a/server/src/main/java/rikka/shizuku/server/ServerConstants.java
++++ b/server/src/main/java/rikka/shizuku/server/ServerConstants.java
+@@ -9,4 +9,6 @@ public class ServerConstants {
+     public static final String REQUEST_PERMISSION_ACTION = MANAGER_APPLICATION_ID + ".intent.action.REQUEST_PERMISSION";
+ 
+     public static final int BINDER_TRANSACTION_getApplications = 10001;
++    public static final int BINDER_TRANSACTION_getDontWakeClosedApps = 10002;
++    public static final int BINDER_TRANSACTION_setDontWakeClosedApps = 10003;
+ }
+diff --git a/server/src/main/java/rikka/shizuku/server/ShizukuConfig.java b/server/src/main/java/rikka/shizuku/server/ShizukuConfig.java
+index 3eef15d..32959a1 100644
+--- a/server/src/main/java/rikka/shizuku/server/ShizukuConfig.java
++++ b/server/src/main/java/rikka/shizuku/server/ShizukuConfig.java
+@@ -14,6 +14,9 @@ public class ShizukuConfig {
+     @SerializedName("version")
+     public int version = LATEST_VERSION;
+ 
++    @SerializedName("dontWakeClosedApps")
++    public volatile boolean dontWakeClosedApps;
++
+     @SerializedName("packages")
+     public List<PackageEntry> packages = new ArrayList<>();
+ 
+diff --git a/server/src/main/java/rikka/shizuku/server/ShizukuConfigManager.java b/server/src/main/java/rikka/shizuku/server/ShizukuConfigManager.java
+index 170c7d5..c4e4d0a 100644
+--- a/server/src/main/java/rikka/shizuku/server/ShizukuConfigManager.java
++++ b/server/src/main/java/rikka/shizuku/server/ShizukuConfigManager.java
+@@ -67,14 +67,14 @@ public class ShizukuConfigManager extends ConfigManager {
+         return new ShizukuConfig();
+     }
+ 
+-    public static void write(ShizukuConfig config) {
++    private static boolean write(ShizukuConfig config) {
+         synchronized (ATOMIC_FILE) {
+             FileOutputStream stream;
+             try {
+                 stream = ATOMIC_FILE.startWrite();
+             } catch (IOException e) {
+                 LOGGER.w("failed to write state: " + e);
+-                return;
++                return false;
+             }
+ 
+             try {
+@@ -83,9 +83,11 @@ public class ShizukuConfigManager extends ConfigManager {
+ 
+                 ATOMIC_FILE.finishWrite(stream);
+                 LOGGER.v("config saved");
++                return true;
+             } catch (Throwable tr) {
+                 LOGGER.w(tr, "can't save %s, restoring backup.", ATOMIC_FILE.getBaseFile());
+                 ATOMIC_FILE.failWrite(stream);
++                return false;
+             }
+         }
+     }
+@@ -94,7 +96,9 @@ public class ShizukuConfigManager extends ConfigManager {
+ 
+         @Override
+         public void run() {
+-            write(config);
++            synchronized (ShizukuConfigManager.this) {
++                write(config);
++            }
+         }
+     };
+ 
+@@ -179,6 +183,20 @@ public class ShizukuConfigManager extends ConfigManager {
+         }
+     }
+ 
++    public boolean getDontWakeClosedApps() {
++        return config.dontWakeClosedApps;
++    }
++
++    // Persist before acknowledging: a restart immediately after a toggle must retain it.
++    public synchronized boolean setDontWakeClosedApps(boolean enabled) {
++        boolean previous = config.dontWakeClosedApps;
++        if (previous == enabled) return true;
++        config.dontWakeClosedApps = enabled;
++        if (write(config)) return true;
++        config.dontWakeClosedApps = previous;
++        return false;
++    }
++
+     private void scheduleWriteLocked() {
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+             if (HandlerKt.getWorkerHandler().hasCallbacks(mWriteRunner)) {
+diff --git a/server/src/main/java/rikka/shizuku/server/ShizukuService.java b/server/src/main/java/rikka/shizuku/server/ShizukuService.java
+index ed90d22..6399fd5 100644
+--- a/server/src/main/java/rikka/shizuku/server/ShizukuService.java
++++ b/server/src/main/java/rikka/shizuku/server/ShizukuService.java
+@@ -466,6 +466,22 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
+             result.writeToParcel(reply, android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
+             return true;
+         }
++        if (code == ServerConstants.BINDER_TRANSACTION_getDontWakeClosedApps
++                || code == ServerConstants.BINDER_TRANSACTION_setDontWakeClosedApps) {
++            data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR);
++            enforceManagerPermission("dontWakeClosedApps");
++            boolean result;
++            if (code == ServerConstants.BINDER_TRANSACTION_getDontWakeClosedApps) {
++                result = configManager.getDontWakeClosedApps();
++            } else {
++                int value = data.readInt();
++                if (value != 0 && value != 1) throw new IllegalArgumentException("Invalid boolean");
++                result = configManager.setDontWakeClosedApps(value == 1);
++            }
++            reply.writeNoException();
++            reply.writeInt(result ? 1 : 0);
++            return true;
++        }
+         return super.onTransact(code, data, reply, flags);
+     }
+ 
+@@ -508,7 +524,18 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
+         sendBinderToUserApp(binder, packageName, userId, true);
+     }
+ 
++    private static boolean restrictWake(Binder binder, String packageName) {
++        return binder instanceof ShizukuService
++                && ((ShizukuService) binder).configManager.getDontWakeClosedApps()
++                && !MANAGER_APPLICATION_ID.equals(packageName);
++    }
++
+     static void sendBinderToUserApp(Binder binder, String packageName, int userId, boolean retry) {
++        // This central gate covers startup and both original process/uid observers.
++        if (!ClientWakePolicy.shouldSend(restrictWake(binder, packageName),
++                () -> ClientProcessSnapshot.isProviderProcessRunning(packageName, userId))) {
++            return;
++        }
+         try {
+             DeviceIdleControllerApis.addPowerSaveTempWhitelistApp(packageName, 30 * 1000, userId,
+                     316/* PowerExemptionManager#REASON_SHELL */, "shell");
+@@ -533,6 +560,11 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
+         IBinder token = null;
+ 
+         try {
++            // A second read narrows, but cannot eliminate, the Android provider-acquisition race.
++            if (!ClientWakePolicy.shouldSend(restrictWake(binder, packageName),
++                    () -> ClientProcessSnapshot.isProviderProcessRunning(packageName, userId))) {
++                return;
++            }
+             provider = ActivityManagerApis.getContentProviderExternal(name, userId, token, name);
+             if (provider == null) {
+                 LOGGER.e("provider is null %s %d", name, userId);
+@@ -541,13 +573,15 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
+             if (!provider.asBinder().pingBinder()) {
+                 LOGGER.e("provider is dead %s %d", name, userId);
+ 
+-                if (retry) {
++                if (ClientWakePolicy.shouldRetry(retry, restrictWake(binder, packageName))) {
+                     // For unknown reason, sometimes this could happens
+                     // Kill Shizuku app and try again could work
+                     ActivityManagerApis.forceStopPackageNoThrow(packageName, userId);
+                     LOGGER.e("kill %s in user %d and try again", packageName, userId);
+                     Thread.sleep(1000);
+-                    sendBinderToUserApp(binder, packageName, userId, false);
++                    if (ClientWakePolicy.shouldRetry(true, restrictWake(binder, packageName))) {
++                        sendBinderToUserApp(binder, packageName, userId, false);
++                    }
+                 }
+                 return;
+             }
+diff --git a/tests/ClientWakePolicyTest.java b/tests/ClientWakePolicyTest.java
+new file mode 100644
+index 0000000..7fc96c0
+--- /dev/null
++++ b/tests/ClientWakePolicyTest.java
+@@ -0,0 +1,34 @@
++package rikka.shizuku.server;
++
++import java.util.concurrent.atomic.AtomicInteger;
++
++/** Standalone JVM policy regression test, independent of Android framework and Gradle. */
++public final class ClientWakePolicyTest {
++    private static int checks;
++    private static void check(boolean expected, boolean actual) {
++        if (expected != actual) throw new AssertionError("check " + checks);
++        checks++;
++    }
++    public static void main(String[] args) {
++        AtomicInteger reads = new AtomicInteger();
++        check(true, ClientWakePolicy.shouldSend(false, () -> { reads.incrementAndGet(); return false; }));
++        check(true, reads.get() == 0);    // OFF does not touch process observation.
++        check(false, ClientWakePolicy.shouldSend(true, () -> false)); // absent/stopped/unknown
++        check(true, ClientWakePolicy.shouldSend(true, () -> true));   // active provider
++        check(true, ClientWakePolicy.shouldRetry(true, false));
++        check(false, ClientWakePolicy.shouldRetry(false, false));
++        check(false, ClientWakePolicy.shouldRetry(true, true));
++        check(false, ClientWakePolicy.shouldRetry(false, true));
++        check(true, ClientWakePolicy.matchesProviderProcess(10223, "client:provider", "client",
++                10223, "client:provider", new String[]{"client"}));
++        check(false, ClientWakePolicy.matchesProviderProcess(10223, "client:provider", "client",
++                10223, "client", new String[]{"client"}));
++        check(false, ClientWakePolicy.matchesProviderProcess(10223, "client:provider", "client",
++                110223, "client:provider", new String[]{"client"}));
++        check(false, ClientWakePolicy.matchesProviderProcess(10223, "client:provider", "client",
++                10223, "client:provider", new String[]{"sibling"}));
++        check(false, ClientWakePolicy.matchesProviderProcess(10223, "client:provider", "client",
++                10223, "client:provider", null));
++        System.out.println(checks + " policy assertions passed");
++    }
++}
+diff --git a/tests/SHIZUKU-NO-WAKE.md b/tests/SHIZUKU-NO-WAKE.md
+new file mode 100644
+index 0000000..b490141
+--- /dev/null
++++ b/tests/SHIZUKU-NO-WAKE.md
+@@ -0,0 +1,49 @@
++# Upstream candidate: optional client wake restriction
++
++Base: official v13.6.0, commit 2650830c5b099ae0dd34fedf614d4f592ca05d65.
++Not an APK, not a replacement for the installed app. No changes to the API
++submodule, permission declarations, identifiers, launcher, client apps, starter,
++signing, or build workflow. Intended for upstream review and signed distribution
++by upstream only.
++
++Settings → Startup → Don't wake closed apps. Enabled and persisted on the server
++only; unavailable when the server is stopped or does not implement the new IPC.
++Default false for new and existing configuration. OFF does not query processes.
++The manager retains original delivery (including its startup recovery path).
++Client deliveries use an exact provider-host process/UID/package snapshot, not
++just package UID. This handles shared UID and named provider processes. If a
++snapshot cannot be obtained, ON skips delivery; no retry/polling/waking fallback.
++No changes to normal authorization, attachApplication, IPC or running services.
++No explicit force-stop recovery for client delivery when ON.
++
++**Limitations:** Android provides no atomic existing-only provider acquisition
++through the original getContentProviderExternal API; process death after observation,
++even after a second check, can still start a provider. An in-flight old-mode delivery
++cannot be cancelled by the switch. The manager is deliberately exempt; operations
++initiated by clients (including explicit shell/user-service requests) retain their
++existing semantics. A separate-process provider not already running is skipped; a
++client that needs that provider must start it itself. The existing observers are
++unchanged, so fresh delivery depends on Android emitting process events; no new
++guarantee of immediate delivery is made. Reflection of the ordinary read-only
++getRunningAppProcesses method is needed because the pinned hidden-api stub lacks
++the signature; denied/incomplete results conservatively skip delivery.
++No device test or Android release build was performed.
++
++Regression commands (standalone Java policy compilation, not Android build):
++  python3 tests/check_wake_integration.py
++  mkdir -p /tmp/shizuku-policy-test
++  javac -d /tmp/shizuku-policy-test server/src/main/java/rikka/shizuku/server/ClientWakePolicy.java tests/ClientWakePolicyTest.java
++  java -cp /tmp/shizuku-policy-test rikka.shizuku.server.ClientWakePolicyTest
++
++Future authorized instrumented tests on Android 11:
++- Manager-only GET and SET succeed, unauthorized clients fail with SecurityException.
++- Old config without field loads OFF; ON restart persistence; false-to-true and
++  true-to-false transitions, server unavailable disables switch.
++- Startup with several stopped clients, active client and shared-UID/split-process
++  fixtures; confirm no provider acquisition or temporary power exemption for stopped
++  clients, active normal client still obtains binder, manager remains reachable.
++- Start clients normally using their own activities, verify original permissions
++  and binder operations; force stop then verify no client restart from Shizuku.
++- Simulate dead provider after snapshot; skip force-stop retry in ON, original
++  path in OFF; observe/document unavoidable Android process-death race.
++- Compare OFF with unmodified upstream, including launcher and ongoing operations.
+diff --git a/tests/check_wake_integration.py b/tests/check_wake_integration.py
+new file mode 100644
+index 0000000..594874f
+--- /dev/null
++++ b/tests/check_wake_integration.py
+@@ -0,0 +1,36 @@
++"""Static regression checks for actual server/manager entry points; no Android build."""
++from pathlib import Path
++import xml.etree.ElementTree as ET
++base = Path(__file__).resolve().parents[1]
++server = base / "server/src/main/java/rikka/shizuku/server"
++main = (server / "ShizukuService.java").read_text()
++observers = (server / "BinderSender.java").read_text()
++config = (server / "ShizukuConfig.java").read_text()
++manager = (server / "ShizukuConfigManager.java").read_text()
++snapshot = (server / "ClientProcessSnapshot.java").read_text()
++push = main[main.index("static void sendBinderToUserApp(Binder binder, String packageName, int userId, boolean retry)"):]
++assert push.index("ClientWakePolicy.shouldSend") < push.index("addPowerSaveTempWhitelistApp")
++assert push.count("ClientWakePolicy.shouldSend") == 2
++assert push.rindex("ClientWakePolicy.shouldSend") < push.index("getContentProviderExternal(name")
++assert push.index("ClientWakePolicy.shouldRetry") < push.index("forceStopPackageNoThrow")
++assert "!MANAGER_APPLICATION_ID.equals(packageName)" in main
++assert "sendBinderToClient(this, userId)" in main
++assert "sendBinderToUserApp(binder, pi.packageName, userId)" in main
++assert "sendBinderToUserApp(sShizukuService, packageName, userId)" in observers
++assert main.index('enforceManagerPermission("dontWakeClosedApps")') < main.index("configManager.setDontWakeClosedApps")
++assert "public volatile boolean dontWakeClosedApps;" in config
++assert "if (write(config)) return true;" in manager
++assert "config.dontWakeClosedApps = previous;" in manager
++assert "ApplicationInfo.FLAG_STOPPED" in snapshot
++assert "getContentProviderExternal" not in snapshot and "startActivity" not in snapshot
++assert "GET_PROVIDERS" in snapshot
++assert "getRunningAppProcesses" in snapshot
++ns = "{http://schemas.android.com/apk/res/android}"
++settings = ET.parse(base / "manager/src/main/res/xml/settings.xml").getroot()
++toggles = [p for p in settings.iter() if p.get(ns + "key") == "dont_wake_closed_apps"]
++assert len(toggles) == 1 and toggles[0].get(ns + "persistent") == "false"
++for locale in ("values", "values-pl"):
++    strings = ET.parse(base / f"manager/src/main/res/{locale}/strings.xml").getroot()
++    for key in ("settings_dont_wake_closed_apps", "settings_dont_wake_closed_apps_summary"):
++        assert sum(s.get("name") == key for s in strings) == 1
++print("Static startup/observer/authorization/persistence/UI checks passed")
